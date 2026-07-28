@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="description" content="Контроль швидкості по GPS у браузері: сигналізує голосом, коли ви довго перевищуєте заданий поріг швидкості.">
+<title>Контроль швидкості</title>
+<style>
+  :root{
+    --bg-0:#0b0d10;
+    --bg-1:#14171b;
+    --panel:#1b1f24;
+    --line: rgba(255,255,255,0.08);
+    --text-hi:#f2f4f6;
+    --text-lo:#8a92a0;
+    --amber:#f0a63a;
+    --amber-dim: rgba(240,166,58,0.15);
+    --red:#e3543f;
+    --red-dim: rgba(227,84,63,0.18);
+    --green:#3fbf7f;
+    --mono: 'JetBrains Mono', 'SF Mono', 'Courier New', monospace;
+    --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  }
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{
+    margin:0; padding:0; height:100%;
+    background:
+      radial-gradient(ellipse at 50% -10%, #1c2128 0%, var(--bg-0) 55%);
+    color:var(--text-hi);
+    font-family:var(--sans);
+    overflow-x:hidden;
+  }
+  .wrap{
+    max-width:480px; margin:0 auto; min-height:100vh;
+    padding:20px 18px 40px;
+    display:flex; flex-direction:column; gap:16px;
+  }
+  header{
+    display:flex; align-items:center; justify-content:space-between;
+    padding:4px 2px;
+  }
+  .brand{
+    display:flex; align-items:center; gap:10px;
+  }
+  .brand .dot{
+    width:9px;height:9px;border-radius:50%;
+    background:var(--text-lo);
+    transition:background .3s, box-shadow .3s;
+  }
+  .brand .dot.live{ background:var(--green); box-shadow:0 0 10px var(--green); }
+  .brand .dot.warn{ background:var(--amber); box-shadow:0 0 10px var(--amber); }
+  .brand .dot.alert{ background:var(--red); box-shadow:0 0 12px var(--red); animation:pulseDot 1s infinite; }
+  @keyframes pulseDot{ 50%{ opacity:.3; } }
+  .brand h1{
+    font-size:14px; letter-spacing:.06em; text-transform:uppercase;
+    font-weight:600; color:var(--text-lo); margin:0;
+  }
+  .status-chip{
+    font-family:var(--mono); font-size:11px; color:var(--text-lo);
+    border:1px solid var(--line); border-radius:20px; padding:5px 11px;
+  }
+
+  /* Speed dial */
+  .dial-card{
+    position:relative;
+    background:linear-gradient(180deg, var(--panel) 0%, #171a1f 100%);
+    border:1px solid var(--line);
+    border-radius:28px;
+    padding:36px 20px 28px;
+    display:flex; flex-direction:column; align-items:center;
+    transition: border-color .35s, box-shadow .35s;
+  }
+  .dial-card.state-warn{
+    border-color: rgba(240,166,58,0.5);
+    box-shadow: 0 0 0 1px rgba(240,166,58,0.15), 0 0 40px -12px rgba(240,166,58,0.5);
+  }
+  .dial-card.state-alert{
+    border-color: rgba(227,84,63,0.6);
+    box-shadow: 0 0 0 1px rgba(227,84,63,0.25), 0 0 55px -10px rgba(227,84,63,0.65);
+    animation: cardShake 0.6s;
+  }
+  @keyframes cardShake{
+    10%,90%{ transform:translateX(-1px); }
+    20%,80%{ transform:translateX(2px); }
+    30%,50%,70%{ transform:translateX(-3px); }
+    40%,60%{ transform:translateX(3px); }
+  }
+
+  .speed-num{
+    font-family:var(--mono);
+    font-size:88px; font-weight:700; line-height:1;
+    letter-spacing:-.02em;
+    font-variant-numeric: tabular-nums;
+    color:var(--text-hi);
+    transition:color .3s;
+  }
+  .state-warn .speed-num{ color:var(--amber); }
+  .state-alert .speed-num{ color:var(--red); }
+  .speed-unit{
+    font-size:13px; letter-spacing:.12em; text-transform:uppercase;
+    color:var(--text-lo); margin-top:2px; font-weight:600;
+  }
+
+  .threshold-line{
+    width:100%; margin-top:26px;
+    display:flex; align-items:center; gap:10px;
+  }
+  .threshold-line .bar{
+    flex:1; height:6px; border-radius:4px; background:rgba(255,255,255,0.06); position:relative; overflow:hidden;
+  }
+  .threshold-line .fill{
+    position:absolute; left:0; top:0; bottom:0; border-radius:4px;
+    background: linear-gradient(90deg, var(--green), var(--amber) 75%, var(--red));
+    transition: width .25s ease;
+  }
+  .threshold-line .mark{
+    font-family:var(--mono); font-size:11px; color:var(--text-lo); white-space:nowrap;
+  }
+
+  .timer-row{
+    margin-top:22px; width:100%;
+    display:flex; align-items:center; justify-content:center; gap:10px;
+    min-height:34px;
+  }
+  .timer-row .label{
+    font-size:12px; color:var(--text-lo); text-transform:uppercase; letter-spacing:.08em;
+  }
+  .timer-row .val{
+    font-family:var(--mono); font-size:20px; font-weight:700;
+    color:var(--text-hi);
+    font-variant-numeric: tabular-nums;
+  }
+  .state-warn .timer-row .val{ color:var(--amber); }
+  .state-alert .timer-row .val{ color:var(--red); }
+
+  /* stats grid */
+  .stats{
+    display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;
+  }
+  .stat{
+    background:var(--panel); border:1px solid var(--line); border-radius:16px;
+    padding:14px 10px; text-align:center;
+  }
+  .stat .v{
+    font-family:var(--mono); font-size:20px; font-weight:700; color:var(--text-hi);
+    font-variant-numeric: tabular-nums;
+  }
+  .stat .l{
+    font-size:10px; color:var(--text-lo); text-transform:uppercase; letter-spacing:.07em; margin-top:4px;
+  }
+
+  /* controls */
+  .controls{
+    background:var(--panel); border:1px solid var(--line); border-radius:20px;
+    padding:16px 18px; display:flex; flex-direction:column; gap:14px;
+  }
+  .ctrl-row{
+    display:flex; align-items:center; justify-content:space-between; gap:12px;
+  }
+  .ctrl-row .txt{ font-size:13px; color:var(--text-lo); }
+  .ctrl-row .inputs{ display:flex; align-items:center; gap:6px; }
+  .ctrl-row input[type=number]{
+    width:64px; background:var(--bg-1); border:1px solid var(--line); border-radius:10px;
+    color:var(--text-hi); font-family:var(--mono); font-size:16px; padding:7px 8px; text-align:center;
+  }
+  .ctrl-row input[type=number]:focus{ outline:1px solid var(--amber); }
+  .ctrl-row .u{ font-size:11px; color:var(--text-lo); }
+
+  .ctrl-row input[type=range]{
+    -webkit-appearance:none; appearance:none;
+    width:120px; height:4px; border-radius:4px;
+    background:rgba(255,255,255,0.12); outline:none;
+  }
+  .ctrl-row input[type=range]::-webkit-slider-thumb{
+    -webkit-appearance:none; appearance:none;
+    width:18px; height:18px; border-radius:50%;
+    background:var(--amber); cursor:pointer;
+    box-shadow:0 0 0 3px rgba(240,166,58,0.2);
+  }
+  .ctrl-row input[type=range]::-moz-range-thumb{
+    width:18px; height:18px; border-radius:50%; border:none;
+    background:var(--amber); cursor:pointer;
+  }
+  .ctrl-row .vol-val{
+    font-family:var(--mono); font-size:12px; color:var(--text-hi);
+    width:34px; text-align:right;
+  }
+
+  .go-btn{
+    border:none; border-radius:18px; padding:16px; font-size:15px; font-weight:700;
+    letter-spacing:.02em; cursor:pointer; font-family:var(--sans);
+    background:var(--green); color:#06130c;
+    transition:transform .15s, filter .15s;
+  }
+  .go-btn:active{ transform:scale(0.98); }
+  .go-btn.stop{ background:var(--red); color:#1a0a08; }
+  .go-btn:focus-visible{ outline:2px solid var(--text-hi); outline-offset:2px; }
+
+  .msg{
+    font-size:12.5px; color:var(--text-lo); text-align:center; line-height:1.5; padding:0 6px;
+  }
+  .msg.err{ color:var(--red); }
+
+  footer{
+    text-align:center; font-size:10.5px; color:#4d535e; letter-spacing:.03em; margin-top:4px;
+  }
+
+  @media (prefers-reduced-motion: reduce){
+    .dial-card.state-alert{ animation:none; }
+    .brand .dot.alert{ animation:none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="brand">
+      <div class="dot" id="liveDot"></div>
+      <h1>Контроль швидкості</h1>
+    </div>
+    <div class="status-chip" id="gpsChip">GPS: очікування</div>
+  </header>
+
+  <div class="dial-card" id="dialCard">
+    <div class="speed-num" id="speedNum">0</div>
+    <div class="speed-unit">км/год</div>
+
+    <div class="threshold-line">
+      <div class="bar"><div class="fill" id="fillBar" style="width:0%"></div></div>
+      <div class="mark" id="threshMark">/ 100</div>
+    </div>
+
+    <div class="timer-row">
+      <div class="label" id="timerLabel">Понад поріг</div>
+      <div class="val" id="timerVal">0.0 с</div>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><div class="v" id="maxSpeed">0</div><div class="l">Макс. км/год</div></div>
+    <div class="stat"><div class="v" id="alertCount">0</div><div class="l">Спрацювань</div></div>
+    <div class="stat"><div class="v" id="tripTime">00:00</div><div class="l">Час поїздки</div></div>
+  </div>
+
+  <div class="controls">
+    <div class="ctrl-row">
+      <div class="txt">Поріг швидкості</div>
+      <div class="inputs">
+        <input type="number" id="threshInput" value="100" min="10" max="300" step="5">
+        <span class="u">км/год</span>
+      </div>
+    </div>
+    <div class="ctrl-row">
+      <div class="txt">Тривалість перевищення</div>
+      <div class="inputs">
+        <input type="number" id="durInput" value="45" min="1" max="600" step="1">
+        <span class="u">сек</span>
+      </div>
+    </div>
+    <div class="ctrl-row">
+      <div class="txt">Голосове попередження</div>
+      <div class="inputs">
+        <input type="checkbox" id="voiceToggle" checked style="width:20px;height:20px;">
+      </div>
+    </div>
+    <div class="ctrl-row">
+      <div class="txt">Гучність сигналу (підсилення)</div>
+      <div class="inputs">
+        <input type="range" id="volSlider" min="0" max="300" step="10" value="100">
+        <span class="vol-val" id="volVal">100%</span>
+      </div>
+    </div>
+  </div>
+
+  <audio id="alarmAudio" src="data:audio/mpeg;base64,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lrDJr9hq1I1pGsNZf/MmtzWGrU7DUNUP5kay2OhqGCgkMvya/UZYd+w1b5ZY5NtUMmUEHPsNWpFKR/9Jlh//KTKGc15kyyWVHI9qUyaksMmscgoJxLLLJYZNf+GoYKCBunLKXZyw2/lRwwMC//NkxO8gPDHgADDLcZitvmSyt02VTEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxPEdg9WUFBjFfVVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NkxHwAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV" loop preload="auto" playsinline></audio>
+
+  <button class="go-btn" id="goBtn">Почати відстеження</button>
+  <div class="msg" id="msg">Натисніть «Почати» і дозвольте доступ до геолокації — сторінка стежитиме за швидкістю по GPS. Тримайте вкладку відкритою й екран розблокованим під час поїздки.</div>
+
+  <footer>Дані GPS не зберігаються і не передаються нікуди — все працює локально в браузері. Потрібен HTTPS-сайт (або localhost) і дозвіл на геолокацію.</footer>
+</div>
+
+<script>
+(function(){
+  const speedNum = document.getElementById('speedNum');
+  const dialCard = document.getElementById('dialCard');
+  const fillBar = document.getElementById('fillBar');
+  const threshMark = document.getElementById('threshMark');
+  const timerVal = document.getElementById('timerVal');
+  const timerLabel = document.getElementById('timerLabel');
+  const maxSpeedEl = document.getElementById('maxSpeed');
+  const alertCountEl = document.getElementById('alertCount');
+  const tripTimeEl = document.getElementById('tripTime');
+  const goBtn = document.getElementById('goBtn');
+  const msg = document.getElementById('msg');
+  const gpsChip = document.getElementById('gpsChip');
+  const liveDot = document.getElementById('liveDot');
+  const threshInput = document.getElementById('threshInput');
+  const durInput = document.getElementById('durInput');
+  const voiceToggle = document.getElementById('voiceToggle');
+  const volSlider = document.getElementById('volSlider');
+  const volVal = document.getElementById('volVal');
+  const alarmAudio = document.getElementById('alarmAudio');
+
+  let watchId = null;
+  let tracking = false;
+  let maxSpeed = 0;
+  let alertCount = 0;
+  let overSince = null;   // timestamp when speed first crossed threshold continuously
+  let alarmFired = false; // whether alarm already fired for this continuous over-threshold stretch
+  let tripStart = null;
+  let lastPos = null; // fallback speed calc {lat,lon,t}
+  let alarmInterval = null;
+  let uiTimer = null;
+  const ALARM_TEXT = 'Увага! Ви перевищуєте швидкість.';
+
+  // --- Аудіо-граф на Web Audio API: дозволяє підсилювати сигнал
+  // програмно (gain > 1), а не лише масштабувати в межах гучності
+  // телефону. Реальну апаратну/системну гучність та беззвучний
+  // режим браузер все одно не може обійти — це обмеження ОС, а не
+  // сайту, — але так сигнал буде помітно гучнішим за замовчуванням
+  // навіть якщо гучність телефону виставлена невисоко. ---
+  let audioCtx = null;
+  let gainNode = null;
+  let sourceNode = null;
+
+  function ensureAudioGraph(){
+    if(audioCtx) return;
+    try{
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if(!AC) return;
+      audioCtx = new AC();
+      sourceNode = audioCtx.createMediaElementSource(alarmAudio);
+      gainNode = audioCtx.createGain();
+      sourceNode.connect(gainNode).connect(audioCtx.destination);
+      alarmAudio.volume = 1; // гучність самого елемента завжди на максимумі, керуємо через gainNode
+      applyGainFromSlider();
+    }catch(e){}
+  }
+
+  function applyGainFromSlider(){
+    const pct = parseInt(volSlider.value, 10) || 0;
+    if(gainNode){
+      gainNode.gain.value = pct / 100; // 100% = 1.0 (норма), до 300% = 3.0 (підсилено)
+    } else {
+      alarmAudio.volume = Math.min(1, pct / 100); // запасний варіант, поки Web Audio ще не ініціалізовано
+    }
+  }
+
+  // --- Гучність сигналу зберігається в localStorage браузера, тож
+  // налаштування лишається після закриття вкладки/сайту. ---
+  function loadAlarmVolume(){
+    const stored = localStorage.getItem('sg_alarm_volume');
+    return stored !== null ? parseInt(stored, 10) : 100;
+  }
+  function saveAlarmVolume(v){
+    localStorage.setItem('sg_alarm_volume', String(v));
+  }
+  volSlider.value = loadAlarmVolume();
+  volVal.textContent = volSlider.value + '%';
+  applyGainFromSlider();
+  volSlider.addEventListener('input', ()=>{
+    volVal.textContent = volSlider.value + '%';
+    saveAlarmVolume(parseInt(volSlider.value, 10));
+    applyGainFromSlider();
+  });
+
+  function pickFemaleVoice(){
+    try{
+      const voices = window.speechSynthesis.getVoices();
+      const uk = voices.filter(v => v.lang && v.lang.toLowerCase().startsWith('uk'));
+      const female = uk.find(v => /female/i.test(v.name));
+      return female || uk[0] || null;
+    }catch(e){ return null; }
+  }
+
+  function speakAlarm(){
+    if(!voiceToggle.checked) return;
+    try{
+      if(!('speechSynthesis' in window)) return;
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(ALARM_TEXT);
+      u.lang = 'uk-UA';
+      u.rate = 1.0;
+      u.volume = (parseInt(volSlider.value, 10) || 0) / 100;
+      const v = pickFemaleVoice();
+      if(v) u.voice = v;
+      window.speechSynthesis.speak(u);
+    }catch(e){}
+  }
+
+  function fmtTime(sec){
+    sec = Math.max(0, Math.floor(sec));
+    const m = String(Math.floor(sec/60)).padStart(2,'0');
+    const s = String(sec%60).padStart(2,'0');
+    return m+':'+s;
+  }
+
+  function haversineKm(lat1,lon1,lat2,lon2){
+    const R=6371;
+    const dLat=(lat2-lat1)*Math.PI/180;
+    const dLon=(lon2-lon1)*Math.PI/180;
+    const a=Math.sin(dLat/2)**2+Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*Math.sin(dLon/2)**2;
+    return R*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));
+  }
+
+  function setDialState(state){
+    dialCard.classList.remove('state-warn','state-alert');
+    liveDot.classList.remove('warn','alert');
+    if(state==='warn'){ dialCard.classList.add('state-warn'); liveDot.classList.add('warn'); }
+    if(state==='alert'){ dialCard.classList.add('state-alert'); liveDot.classList.add('alert'); }
+  }
+
+  function updateThreshMark(){
+    threshMark.textContent = '/ ' + threshInput.value;
+  }
+  threshInput.addEventListener('input', updateThreshMark);
+  updateThreshMark();
+
+  function handlePosition(pos){
+    gpsChip.textContent = 'GPS: активний';
+    gpsChip.style.color = 'var(--green)';
+    liveDot.classList.add('live');
+
+    let speedKmh = 0;
+    const c = pos.coords;
+    const now = pos.timestamp || Date.now();
+
+    if(typeof c.speed === 'number' && c.speed !== null && !isNaN(c.speed) && c.speed >= 0){
+      speedKmh = c.speed * 3.6;
+    } else if(lastPos){
+      const dt = (now - lastPos.t)/1000;
+      if(dt > 0.5){
+        const distKm = haversineKm(lastPos.lat, lastPos.lon, c.latitude, c.longitude);
+        speedKmh = (distKm/dt)*3600;
+      } else {
+        speedKmh = lastPos.lastSpeed || 0;
+      }
+    }
+    lastPos = {lat:c.latitude, lon:c.longitude, t:now, lastSpeed:speedKmh};
+
+    renderSpeed(speedKmh);
+  }
+
+  function renderSpeed(speedKmh){
+    speedKmh = Math.max(0, speedKmh);
+    const threshold = parseFloat(threshInput.value) || 100;
+    const duration = parseFloat(durInput.value) || 45;
+
+    speedNum.textContent = Math.round(speedKmh);
+    if(speedKmh > maxSpeed){ maxSpeed = speedKmh; maxSpeedEl.textContent = Math.round(maxSpeed); }
+
+    const pct = Math.min(100, (speedKmh/threshold)*100);
+    fillBar.style.width = pct + '%';
+
+    const nowT = Date.now();
+
+    if(speedKmh >= threshold){
+      if(overSince === null){
+        overSince = nowT;
+        alarmFired = false;
+      }
+      const elapsed = (nowT - overSince)/1000;
+      timerLabel.textContent = 'Понад поріг';
+      timerVal.textContent = elapsed.toFixed(1) + ' с';
+
+      if(elapsed >= duration){
+        setDialState('alert');
+        if(!alarmFired){
+          alarmFired = true;
+          alertCount++;
+          alertCountEl.textContent = alertCount;
+        }
+        startAlarmSound();
+      } else {
+        setDialState('warn');
+        stopAlarmSound();
+      }
+    } else {
+      overSince = null;
+      alarmFired = false;
+      timerLabel.textContent = 'Понад поріг';
+      timerVal.textContent = '0.0 с';
+      setDialState(speedKmh > threshold*0.8 ? 'warn' : null);
+      stopAlarmSound();
+    }
+  }
+
+  function playAlarmMp3(){
+    try{
+      ensureAudioGraph();
+      if(audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+      applyGainFromSlider();
+      alarmAudio.currentTime = 0;
+      const p = alarmAudio.play();
+      if(p && p.catch) p.catch(()=>{});
+    }catch(e){}
+  }
+
+  function startAlarmSound(){
+    if(alarmInterval) return;
+    speakAlarm();
+    playAlarmMp3();
+    alarmInterval = setInterval(speakAlarm, 2500);
+  }
+
+  function stopAlarmSound(){
+    if(alarmInterval){ clearInterval(alarmInterval); alarmInterval = null; }
+    try{ window.speechSynthesis.cancel(); }catch(e){}
+    try{ alarmAudio.pause(); alarmAudio.currentTime = 0; }catch(e){}
+  }
+
+  function handleError(err){
+    gpsChip.textContent = 'GPS: помилка';
+    gpsChip.style.color = 'var(--red)';
+    let text = 'Помилка геолокації.';
+    if(err.code === 1) text = 'Доступ до геолокації заборонено. Дозвольте доступ у налаштуваннях браузера.';
+    else if(err.code === 2) text = 'Не вдалося визначити місцезнаходження. Перевірте GPS/інтернет.';
+    else if(err.code === 3) text = 'Тайм-аут визначення місцезнаходження. Спробуйте ще раз на відкритій місцевості.';
+    msg.textContent = text;
+    msg.classList.add('err');
+  }
+
+  function resetTripCounters(){
+    tripStart = Date.now();
+    maxSpeed = 0; alertCount = 0;
+    maxSpeedEl.textContent = '0';
+    alertCountEl.textContent = '0';
+    overSince = null; alarmFired = false;
+    lastPos = null;
+  }
+
+  function startTrackingWeb(){
+    if(!('geolocation' in navigator)){
+      msg.textContent = 'Цей браузер не підтримує геолокацію.';
+      msg.classList.add('err');
+      tracking = false;
+      goBtn.textContent = 'Почати відстеження';
+      goBtn.classList.remove('stop');
+      return;
+    }
+    msg.classList.remove('err');
+    msg.textContent = 'Триває пошук супутникового сигналу… Тримайте вкладку відкритою під час поїздки.';
+
+    watchId = navigator.geolocation.watchPosition(handlePosition, handleError, {
+      enableHighAccuracy: true,
+      maximumAge: 1000,
+      timeout: 15000
+    });
+
+    uiTimer = setInterval(()=>{
+      if(tripStart) tripTimeEl.textContent = fmtTime((Date.now()-tripStart)/1000);
+      if(overSince !== null){
+        const duration = parseFloat(durInput.value)||45;
+        const elapsed = (Date.now()-overSince)/1000;
+        timerVal.textContent = elapsed.toFixed(1)+' с';
+        if(elapsed>=duration) setDialState('alert');
+      }
+    }, 200);
+  }
+
+  function stopTrackingWeb(){
+    if(watchId !== null){ navigator.geolocation.clearWatch(watchId); watchId = null; }
+    if(uiTimer){ clearInterval(uiTimer); uiTimer = null; }
+    stopAlarmSound();
+  }
+
+  function finishStoppedUi(){
+    tracking = false;
+    setDialState(null);
+    liveDot.classList.remove('live');
+    gpsChip.textContent = 'GPS: зупинено';
+    gpsChip.style.color = 'var(--text-lo)';
+    goBtn.textContent = 'Почати відстеження';
+    goBtn.classList.remove('stop');
+    speedNum.textContent = '0';
+    fillBar.style.width = '0%';
+    overSince = null; alarmFired = false;
+    timerVal.textContent = '0.0 с';
+    msg.textContent = 'Відстеження зупинено. Натисніть «Почати», щоб продовжити.';
+  }
+
+  function unlockAlarmAudio(){
+    try{
+      ensureAudioGraph();
+      if(audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+      alarmAudio.muted = true;
+      const p = alarmAudio.play();
+      if(p && p.then){
+        p.then(()=>{ alarmAudio.pause(); alarmAudio.currentTime = 0; alarmAudio.muted = false; })
+         .catch(()=>{ alarmAudio.muted = false; });
+      } else {
+        alarmAudio.pause(); alarmAudio.currentTime = 0; alarmAudio.muted = false;
+      }
+    }catch(e){}
+  }
+
+  function startTracking(){
+    tracking = true;
+    unlockAlarmAudio();
+    resetTripCounters();
+    goBtn.textContent = 'Зупинити відстеження';
+    goBtn.classList.add('stop');
+    threshInput.disabled = false;
+    durInput.disabled = false;
+    startTrackingWeb();
+  }
+
+  function stopTracking(){
+    tracking = false;
+    stopTrackingWeb();
+    finishStoppedUi();
+  }
+
+  goBtn.addEventListener('click', ()=>{
+    if(tracking) stopTracking(); else startTracking();
+  });
+
+})();
+</script>
+</body>
+</html>
